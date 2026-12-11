@@ -1,5 +1,13 @@
 name: jusnity-lab-d15-solution
 
+# 層4の補足：記録は Docker の標準出力に出し、1コンテナあたり 10MB×3 ファイルでローテーションする
+# （保存期間の設計は教材の範囲外。docker compose down -v でコンテナと一緒に消える）。
+x-lab-logging: &lab-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:16-alpine
@@ -13,6 +21,7 @@ services:
     command: ["postgres", "-c", "log_min_duration_statement=500ms"]
     networks:
       - backend
+    logging: *lab-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_shop"]
       interval: 2s
@@ -27,12 +36,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # 層3の修正：直通ポートを閉じ、ゲートウェイ経由だけにする
+    # 層3の修正：直通ポートを閉じ、ゲートウェイ経由だけにする。
+    # api は外部に出られない内部専用ネットワーク（backend）だけにつなぐ。
     expose:
       - "8000"
     networks:
-      - frontend
       - backend
+    logging: *lab-logging
 
   gateway:
     image: nginx:1.27-alpine
@@ -42,8 +52,11 @@ services:
       - api
     ports:
       - "127.0.0.1:${LAB_PORT:-20620}:8080"
+    # ゲートウェイだけが外向き（frontend）と内部向け（backend）の両方につながる
     networks:
       - frontend
+      - backend
+    logging: *lab-logging
 
 networks:
   frontend:
