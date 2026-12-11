@@ -48,22 +48,31 @@ def names(body):
     except Exception:
         return None
 
-# 1) 注入の試み：時間がかからず、非公開商品も返らず、500 にもならない
-for q in ("' || (SELECT '' FROM pg_sleep(4)) || '", "x'; SELECT pg_sleep(4); --", "zz' OR TRUE --", "'", "\\"):
+# 1) 注入の試み：文字どおりの検索語として扱われ、時間がかからず、非公開商品も返らず、500 にもならない
+#    （引用符ひとつは商品名 St. Ann's に文字どおり一致するのが正しい）
+inj = {
+    "' || (SELECT '' FROM pg_sleep(4)) || '": [],
+    "x'; SELECT pg_sleep(4); --": [],
+    "zz' OR TRUE --": [],
+    "'": ["St. Ann's Estate ケニア AA"],
+    "\\": [],
+}
+for q, want in inj.items():
     st, body, el = get("/api/search", q)
     if st != 200:
         sys.exit(f"FAIL: injection-like term {q!r} expected HTTP 200 (treated as plain text), got {st}")
     if el >= 1.5:
         sys.exit(f"FAIL: injection-like term {q!r} took {el:.2f}s (SQL was executed?)")
     n = names(body)
-    if n is None or n != []:
-        sys.exit(f"FAIL: injection-like term {q!r} expected 0 items, got {n}")
+    if n != want:
+        sys.exit(f"FAIL: injection-like term {q!r} expected {want}, got {n}")
 
-# 2) ワイルドカードは文字どおり
-for q in ("%", "_", "%%", "_%_"):
+# 2) ワイルドカードは文字どおり（ワイルドカードとして効けば複数件・全件に当たる語を使う）
+wild = {"St%Estate": [], "G_": [], "%%": [], "_%_": [], "%": ["100% アラビカ ブレンド"], "_": []}
+for q, want in wild.items():
     st, body, _ = get("/api/search", q)
-    if st != 200 or names(body) != []:
-        sys.exit(f"FAIL: wildcard term {q!r} expected HTTP 200 with 0 items, got {st} {names(body)}")
+    if st != 200 or names(body) != want:
+        sys.exit(f"FAIL: wildcard term {q!r} expected HTTP 200 with {want}, got {st} {names(body)}")
 
 # 3) 正常系（引用符・%・日本語・HTML 画面）
 expect = {
@@ -105,7 +114,7 @@ for t in ths:
     t.join()
 if st != 200 or el >= 1.0 or any(r[0] != 200 or r[2] >= 1.5 for r in results):
     sys.exit(f"FAIL: concurrent injection-like searches stalled the site (product page {st} in {el:.2f}s; searches {[(r[0], round(r[2], 2)) for r in results]})")
-print("PASS [1]: 5 injection-like terms ran as plain text (<1.5s, 0 items, no 500), 4 wildcard terms were literal, 7 normal searches + HTML matched, 64/65/500-char boundary held, and 3 concurrent attempts did not stall /products/1.")
+print("PASS [1]: 5 injection-like terms ran as plain text (<1.5s, literal matches only, no 500), 6 wildcard terms were literal, 7 normal searches + HTML matched, 64/65/500-char boundary held, and 3 concurrent attempts did not stall /products/1.")
 PY
 
 echo "=== [2] Layer 2: app DB role has statement_timeout <= 5s and least privilege ==="
