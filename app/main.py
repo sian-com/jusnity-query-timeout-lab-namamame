@@ -1,4 +1,4 @@
-"""架空の通販サイト（サンプル珈琲店）の教材用アプリ。vulnerable-main 版。
+"""架空の通販サイト（サンプル珈琲店）の教材用アプリ。hardened-solution 版。
 
 実在のサイト・製品の再現ではない。商品検索の組み立て・DB 接続の待ち方・入口の遮断・記録の
 有無が、外部から送られた検索語ひとつでサイト全体の応答にどう響くかを観察するための最小構成。
@@ -19,12 +19,17 @@ from pydantic import BaseModel
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_KEY = os.environ.get("LAB_ADMIN_KEY", "lab-admin-demo-key")
 SERVICE_ID = "jusnity-query-timeout-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
+MAX_QUERY_LEN = 64
+POOL_WAIT_SECONDS = 5
 
-# 小さな共有接続プール（全機能＝閲覧・検索・注文・管理画面・ヘルスチェックで共用）。
-# 構造上の問題：接続の数が少なく、空きを「無期限に」待つ。重い問い合わせが接続を占有すると、
-# 関係のない閲覧や注文まで待たされ、サイト全体が応答できなくなる。
-POOL_SIZE = 3
+# 共有接続プール。空きを待つ時間に上限を設け、待ちきれないときは 503 で早く返す
+# （重い処理の打ち切り自体は DB 側の statement_timeout＝層2 が担う）。
+POOL_SIZE = 5
+
+
+class PoolBusy(Exception):
+    pass
 
 
 class LabPool:
@@ -52,7 +57,10 @@ class LabPool:
                         self._created -= 1
                         raise
         if conn is None:
-            conn = self._q.get()  # 空きが出るまで無期限に待つ
+            try:
+                conn = self._q.get(timeout=POOL_WAIT_SECONDS)
+            except queue.Empty:
+                raise PoolBusy() from None
         try:
             yield conn
         finally:
@@ -65,6 +73,17 @@ class LabPool:
 
 pool = LabPool(POOL_SIZE)
 app = FastAPI(title="Sample Bean Shop (lab)", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(PoolBusy)
+def pool_busy_handler(request, exc):
+    return JSONResponse(status_code=503, content={"detail": "temporarily_busy"})
+
+
+@app.exception_handler(psycopg.errors.QueryCanceled)
+def query_canceled_handler(request, exc):
+    # statement_timeout で打ち切られた問い合わせ。中身は返さない。
+    return JSONResponse(status_code=503, content={"detail": "query_timeout"})
 
 
 def page(title: str, body: str) -> HTMLResponse:
@@ -107,18 +126,22 @@ def product_page(product_id: int):
     return page(r["name"], f"<h1>{html.escape(r['name'])}</h1><p>産地：{html.escape(r['origin'])}</p><p>{r['price_yen']}円</p>")
 
 
+def escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def search_products(q: str) -> list[dict]:
-    # 層1の問題：検索語を SQL の文字列にそのまま連結している（プレースホルダ不使用）。
-    # 引用符で文を書き換えられるほか、LIKE のワイルドカード（% と _）も検索語の中でそのまま効く。
-    # 検索語の長さにも上限が無い。
+    # 層1の修正：検索語はプレースホルダで渡し（SQL の文として解釈させない）、
+    # LIKE のワイルドカードをエスケープして文字どおりに検索し、長さに上限を設ける。
+    if len(q) > MAX_QUERY_LEN:
+        raise HTTPException(status_code=400, detail="query_too_long")
     sql = (
-        "SELECT id, name, price_yen FROM lab_products\n"
-        f"WHERE is_public AND name ILIKE '%{q}%'\n"
-        "ORDER BY id\n"
-        "LIMIT 50"
+        "SELECT id, name, price_yen FROM lab_products "
+        "WHERE is_public AND name ILIKE %s ESCAPE '\\' "
+        "ORDER BY id LIMIT 50"
     )
     with pool.connection() as conn:
-        return conn.execute(sql).fetchall()
+        return conn.execute(sql, ("%" + escape_like(q) + "%",)).fetchall()
 
 
 @app.get("/api/search")
@@ -166,6 +189,6 @@ def admin_orders(q: str = "", x_lab_admin_key: Optional[str] = Header(default=No
         rows = conn.execute(
             "SELECT order_id, product_id, qty, customer_name FROM lab_orders "
             "WHERE customer_name LIKE %s ORDER BY order_id",
-            ("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",),
+            ("%" + escape_like(q[:MAX_QUERY_LEN]) + "%",),
         ).fetchall()
     return {"count": len(rows), "orders": rows}

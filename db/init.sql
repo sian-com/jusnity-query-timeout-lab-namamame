@@ -1,9 +1,12 @@
 -- 教材用の架空データベース初期化スクリプト（実在の店舗・商品・人物・認証情報は一切含まない）
--- vulnerable-main 版
+-- hardened-solution 版
 
--- 層2の問題：アプリ接続ロールがスーパーユーザーで、問い合わせの実行時間に上限（statement_timeout）が無い。
--- 1件の重い問い合わせが、終わるまで接続を占有し続ける。
-CREATE ROLE lab_app WITH SUPERUSER LOGIN PASSWORD 'lab_app_demo_pass';
+-- 層2の修正：アプリ接続ロールを非スーパーユーザーにし、問い合わせの実行時間に上限を設ける。
+-- 公式発表の対策は「上限時間（60秒）」。このラボは検証を短時間で終えるため 3秒にしている（教材上の値）。
+CREATE ROLE lab_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD 'lab_app_demo_pass';
+ALTER ROLE lab_app SET statement_timeout = '3s';
+ALTER ROLE lab_app SET lock_timeout = '2s';
+ALTER ROLE lab_app SET idle_in_transaction_session_timeout = '10s';
 
 CREATE TABLE lab_products (
     id INTEGER PRIMARY KEY,
@@ -39,4 +42,11 @@ INSERT INTO lab_orders (product_id, qty, customer_name, customer_email, customer
     (6, 1, '佐藤 花子', 'hanako.sato@example.invalid', '090-0000-0022', '東京都サンプル区2-2-2'),
     (3, 3, '鈴木 一郎', 'ichiro.suzuki@example.invalid', '090-0000-0033', '東京都サンプル区3-3-3');
 
--- スーパーユーザーなので個別の GRANT は不要（ここが問題）。
+-- 層2の修正（教材用に足した関連対策）：必要なテーブルへの必要な操作だけを許可する。
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO lab_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+GRANT SELECT ON lab_products TO lab_app;
+GRANT SELECT (order_id, product_id, qty, customer_name) ON lab_orders TO lab_app;
+GRANT INSERT (product_id, qty, customer_name, customer_email) ON lab_orders TO lab_app;
+GRANT USAGE ON SEQUENCE lab_orders_order_id_seq TO lab_app;

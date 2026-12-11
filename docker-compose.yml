@@ -1,4 +1,4 @@
-name: jusnity-lab-d15-main
+name: jusnity-lab-d15-solution
 
 services:
   db:
@@ -9,7 +9,10 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
-    # 層4の問題：遅い問い合わせを記録する設定（log_min_duration_statement）が無い
+    # 層4の修正：500ms 以上かかった問い合わせを DB のログ（標準エラー出力）に記録する
+    command: ["postgres", "-c", "log_min_duration_statement=500ms"]
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_shop"]
       interval: 2s
@@ -24,9 +27,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # 層3の問題：ゲートウェイを通らない直通ポートが開いていて、入口の遮断を迂回できる
-    ports:
-      - "127.0.0.1:${LAB_DIRECT_PORT:-20621}:8000"
+    # 層3の修正：直通ポートを閉じ、ゲートウェイ経由だけにする
+    expose:
+      - "8000"
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -36,3 +42,10 @@ services:
       - api
     ports:
       - "127.0.0.1:${LAB_PORT:-20620}:8080"
+    networks:
+      - frontend
+
+networks:
+  frontend:
+  backend:
+    internal: true
