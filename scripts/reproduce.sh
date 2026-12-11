@@ -3,7 +3,7 @@
 # 第三者が管理するシステムには絶対に実行しないこと。
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "${LAB_ROOT:-$(dirname "$0")/..}"
 PORT="${LAB_PORT:-20620}"
 DIRECT_PORT="${LAB_DIRECT_PORT:-20621}"
 BASE_URL="http://127.0.0.1:${PORT}"
@@ -11,6 +11,21 @@ RUN_ID="$(date +%s)$$"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Docker Engine 28.0.0 未満では、127.0.0.1 に公開したポートへ同じ L2 セグメントの他端末から届く場合がある。
+engine="$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
+engine_major="${engine%%.*}"
+if ! [[ "$engine_major" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: could not read the Docker Engine version (is the Docker daemon running?)" >&2
+  exit 1
+fi
+if (( engine_major < 28 )); then
+  if [[ "${LAB_ALLOW_OLD_ENGINE:-0}" != "1" ]]; then
+    echo "ERROR: Docker Engine ${engine} is older than 28.0.0. Upgrade, or set LAB_ALLOW_OLD_ENGINE=1 only on an isolated machine." >&2
+    exit 1
+  fi
+  echo "WARNING: Docker Engine ${engine} < 28.0.0 (LAB_ALLOW_OLD_ENGINE=1). Run only on an isolated machine." >&2
+fi
 
 echo "=== [0] Waiting for service readiness (${BASE_URL}/healthz) ==="
 ready_ok=0
