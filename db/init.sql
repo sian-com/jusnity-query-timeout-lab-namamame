@@ -44,6 +44,8 @@ INSERT INTO lab_orders (product_id, qty, customer_name, customer_email, customer
 
 -- 層2の修正（教材用に足した関連対策）：必要なテーブルへの必要な操作だけを許可する。
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
+-- 一時表を作る権限（TEMPORARY）は初めから全員（PUBLIC）に与えられているため、これも取り消す。
+REVOKE TEMPORARY ON DATABASE lab_shop FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO lab_app;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 GRANT SELECT ON lab_products TO lab_app;

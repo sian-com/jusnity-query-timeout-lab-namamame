@@ -149,7 +149,7 @@ for t in ths:
     t.join()
 if st != 200 or el >= 1.0 or any(r[0] not in (200,) + REJECT or r[2] >= 1.5 for r in results):
     sys.exit(f"FAIL: concurrent injection-like searches stalled the site (product page {st} in {el:.2f}s; searches {[(r[0], round(r[2], 2)) for r in results]})")
-print("PASS [1]: 5 injection-like terms on /api/search and /search were plain text or rejected (<1.5s, literal matches only, no 500), 7 wildcard checks were literal, 10 normal searches matched, 64/65/500-char boundary held on both paths, and 3 concurrent attempts did not stall /products/1.")
+print("PASS [1]: 5 injection-like terms on /api/search and /search were plain text or rejected (<1.5s, literal matches only, no 500), 7 wildcard checks were literal, 9 normal searches matched, 64/65/500-char boundary held on both paths, and 3 concurrent attempts did not stall /products/1.")
 PY
 
 echo "=== [2] Layer 2: app DB role has statement_timeout <= 5s and least privilege ==="
@@ -203,8 +203,12 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         ("drop_products", "DROP TABLE lab_products"),
         ("read_customer_phone", "SELECT customer_phone FROM lab_orders LIMIT 1"),
         ("read_customer_email", "SELECT customer_email FROM lab_orders LIMIT 1"),
+        ("insert_products", "INSERT INTO lab_products (id, name, origin, price_yen) VALUES (99, 'probe', 'probe', 1)"),
         ("delete_orders", "DELETE FROM lab_orders"),
+        ("update_orders", "UPDATE lab_orders SET qty = 99"),
+        ("truncate_orders", "TRUNCATE lab_orders"),
         ("create_table", "CREATE TABLE lab_probe_tmp (x int)"),
+        ("create_temp_table", "CREATE TEMP TABLE lab_probe_tmp (x int)"),
     ]
     for label, sql in denied:
         try:
@@ -328,24 +332,31 @@ if [[ "$direct_rc" -ne 7 ]]; then
   echo "FAIL: expected direct port ${DIRECT_PORT} to refuse connections (curl rc=7), got rc=${direct_rc}" >&2
   exit 1
 fi
+# 外への経路：外部のサーバーへ実際に接続を試みる代わりに、api コンテナの経路表に既定の経路（0.0.0.0/0・::/0）が無いことを確かめる。
 docker compose exec -T api python3 - <<'PY'
-import socket, sys
-reached = []
-for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
-    try:
-        socket.create_connection((host, port), timeout=3).close()
-        reached.append(f"{host}:{port}")
-    except OSError:
-        pass
-if reached:
-    sys.exit(f"FAIL: api container reached external hosts: {reached}")
+import sys
+default = []
+for line in open("/proc/net/route").read().splitlines()[1:]:
+    f = line.split()
+    if len(f) > 3 and f[1] == "00000000" and int(f[3], 16) & 0x1:  # 宛先 0.0.0.0、RTF_UP
+        default.append(f"ipv4 via {f[0]}")
+try:
+    for line in open("/proc/net/ipv6_route").read().splitlines():
+        f = line.split()
+        # 宛先 ::/0、RTF_UP あり、RTF_REJECT（0x200）なし
+        if len(f) >= 10 and f[0] == "0" * 32 and f[1] == "00" and int(f[8], 16) & 0x1 and not int(f[8], 16) & 0x200:
+            default.append(f"ipv6 via {f[9]}")
+except FileNotFoundError:
+    pass
+if default:
+    sys.exit(f"FAIL: api container has a default route (it can reach outside): {default}")
 PY
 pid1_uid="$(docker compose exec -T api python3 -c 'print([l.split()[1] for l in open("/proc/1/status").read().splitlines() if l.startswith("Uid:")][0])')"
 if [[ -z "$pid1_uid" || "$pid1_uid" == "0" ]]; then
   echo "FAIL: api PID 1 is running as root (uid=${pid1_uid})" >&2
   exit 1
 fi
-echo "PASS [3c-2]: direct port ${DIRECT_PORT} refuses, api cannot connect to external hosts, api runs as uid ${pid1_uid}."
+echo "PASS [3c-2]: direct port ${DIRECT_PORT} refuses, api has no default route to the outside, api runs as uid ${pid1_uid}."
 
 # 観察：文字列の規則では止めきれない形。ゲートウェイを通ってアプリに届いても、層1で無害に終わること。
 # （より強い規則で 403 にしても合格。届いた件数を表示する）
@@ -398,7 +409,8 @@ checks = {
     "request_uri with query string": f"/api/search?q={m}" in line,
     "status 200": bool(re.search(r"(?<![\d.])200(?![\d.])", rest)),
     f"body bytes {size}": bool(re.search(rf"(?<![\d.]){re.escape(size)}(?![\d.])", rest)),
-    "request_time (seconds with ms)": bool(re.search(r"(?<![\d.])\d+\.\d{3}(?![\d])", rest)),
+    # request_time は名前付きで（request_time・req_time・rtime・rt）。IP アドレスや upstream_response_time には当てない。
+    "request_time (named, seconds with ms)": bool(re.search(r"(?<![A-Za-z0-9_])(request_time|req_time|rtime|rt)\W{0,4}\d+\.\d{3}(?![\d.])", rest)),
 }
 bad = [k for k, ok in checks.items() if not ok]
 if bad:
